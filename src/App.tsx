@@ -38,6 +38,7 @@ export default function App() {
   const lastChapterRef = useRef(0);
   const cinemaTimerRef = useRef<number | null>(null);
   const swipeResetTimerRef = useRef<number | null>(null);
+  const slideTrailRef = useRef({ impulse: 0, dir: 1 });
   const touchSwipeRef = useRef<{
     x: number;
     y: number;
@@ -59,6 +60,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    ambientSound.warmup();
     const onVis = () => ambientSound.syncVisibility();
     document.addEventListener('visibilitychange', onVis);
     return () => document.removeEventListener('visibilitychange', onVis);
@@ -107,15 +109,12 @@ export default function App() {
       if (nextActive !== lastChapterRef.current) {
         lastChapterRef.current = nextActive;
         setActiveIndex(nextActive);
-        const ch = STORY_CHAPTERS[nextActive];
-        if (ch) ambientSound.setChapter(nextActive, ch.scene === 'silence');
       }
     }
 
     const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
     const progress = Math.min(1, Math.max(0, scrollY / maxScroll));
     setScrollProgress(progress);
-    ambientSound.setScrollProgress(progress);
 
     if (scrollY > 72) {
       setShowPrologue((prev) => (prev ? false : prev));
@@ -314,7 +313,6 @@ export default function App() {
     try {
       const enabled = await ambientSound.enable();
       setSoundOn(enabled);
-      ambientSound.setChapter(1, false);
     } catch {
       // Optional audio
     }
@@ -500,13 +498,20 @@ export default function App() {
           }
         }
 
-        if (swipe.locked === 'h' && !showPrologue && !reducedMotion && storyRootRef.current) {
-          const resisted = Math.sign(dx) * Math.min(72, Math.abs(dx) * 0.42);
-          storyRootRef.current.style.transition = 'none';
-          storyRootRef.current.style.transform = `translate3d(${resisted}px, 0, 0)`;
-          storyRootRef.current.style.opacity = String(
-            Math.max(0.58, 1 - Math.abs(resisted) / 160),
+        if (swipe.locked === 'h') {
+          slideTrailRef.current.dir = dx < 0 ? -1 : 1;
+          slideTrailRef.current.impulse = Math.max(
+            slideTrailRef.current.impulse,
+            Math.min(0.85, Math.abs(dx) / 90),
           );
+          if (!showPrologue && !reducedMotion && storyRootRef.current) {
+            const resisted = Math.sign(dx) * Math.min(72, Math.abs(dx) * 0.42);
+            storyRootRef.current.style.transition = 'none';
+            storyRootRef.current.style.transform = `translate3d(${resisted}px, 0, 0)`;
+            storyRootRef.current.style.opacity = String(
+              Math.max(0.58, 1 - Math.abs(resisted) / 160),
+            );
+          }
         }
       }}
       onTouchCancel={() => {
@@ -539,6 +544,7 @@ export default function App() {
 
         if (dx < 0) {
           // Slide left -> advance to next scene
+          slideTrailRef.current = { impulse: 1.0, dir: -1 };
           if (showPrologue) {
             handleBeginStory();
             return;
@@ -555,6 +561,7 @@ export default function App() {
           }
         } else {
           // Slide right -> return to previous scene
+          slideTrailRef.current = { impulse: 1.0, dir: 1 };
           if (showPrologue) return;
           resetSwipeTransform(1);
           if (swipe.startedInLetter) {
@@ -570,6 +577,7 @@ export default function App() {
       <CinematicStage
         sceneCursorRef={sceneCursorRef}
         cinemaPreviewRef={cinemaPreviewRef}
+        slideTrailRef={slideTrailRef}
         capability={capability}
         reducedMotion={reducedMotion}
       />

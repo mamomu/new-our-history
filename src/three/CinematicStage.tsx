@@ -15,6 +15,8 @@ import {
   ROMANTIC_MIST_VERTEX,
   SKY_DOME_FRAGMENT,
   SKY_DOME_VERTEX,
+  SWIPE_TRAIL_FRAGMENT,
+  SWIPE_TRAIL_VERTEX,
   createTerrainTextures,
 } from './shaders';
 import {
@@ -193,13 +195,19 @@ const AtmosphericParticles: React.FC<{
   dustCount: number;
   pixelRatio: number;
   reducedMotion: boolean;
-}> = ({ particleCount, dustCount, pixelRatio, reducedMotion }) => {
+  slideTrailRef?: React.MutableRefObject<{ impulse: number; dir: number }>;
+  trailStateRef: React.MutableRefObject<{ intensity: number; dir: number }>;
+}> = ({ particleCount, dustCount, pixelRatio, reducedMotion, slideTrailRef, trailStateRef }) => {
   const starMatRef = useRef<THREE.ShaderMaterial>(null);
   const dustMatRef = useRef<THREE.ShaderMaterial>(null);
   const mistMatRef = useRef<THREE.ShaderMaterial>(null);
   const dewMatRef = useRef<THREE.ShaderMaterial>(null);
+  const trailMatRef = useRef<THREE.ShaderMaterial>(null);
+  const trailGroupRef = useRef<THREE.Group>(null);
+  const dampedTrailRef = useRef(0);
+  const dampedDirRef = useRef(1);
 
-  const { starGeo, dustGeo, mistGeo, dewGeo } = useMemo(() => {
+  const { starGeo, dustGeo, mistGeo, dewGeo, trailWakeGeo } = useMemo(() => {
     const buildCloud = (count: number, zSpan: number, spreadXY: number, baseScale: number) => {
       const geo = new THREE.BufferGeometry();
       const positions = new Float32Array(count * 3);
@@ -304,11 +312,46 @@ const AtmosphericParticles: React.FC<{
       return geo;
     };
 
+    const buildSwipeWakeCloud = (count: number) => {
+      const geo = new THREE.BufferGeometry();
+      const positions = new Float32Array(count * 3);
+      const scales = new Float32Array(count);
+      const phases = new Float32Array(count);
+      const colors = new Float32Array(count * 3);
+      const palette = [
+        new THREE.Color('#FAF3EA'),
+        new THREE.Color('#DFBF8F'),
+        new THREE.Color('#D5A4B0'),
+      ];
+
+      for (let i = 0; i < count; i++) {
+        const u1 = seeded(i * 31 + 7001);
+        const u2 = seeded(i * 31 + 7002);
+        const u3 = seeded(i * 31 + 7003);
+        positions[i * 3] = (u1 - 0.5) * 12.0;
+        positions[i * 3 + 1] = (u2 - 0.42) * 3.8;
+        positions[i * 3 + 2] = -7.5 - u3 * 9.5;
+        scales[i] = 0.75 + u2 * 1.15;
+        phases[i] = u1 * Math.PI * 2;
+        const c = palette[i % palette.length];
+        colors[i * 3] = c.r;
+        colors[i * 3 + 1] = c.g;
+        colors[i * 3 + 2] = c.b;
+      }
+
+      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geo.setAttribute('aScale', new THREE.BufferAttribute(scales, 1));
+      geo.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
+      geo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
+      return geo;
+    };
+
     return {
       starGeo: buildCloud(particleCount, 100, 38, 1.0),
-      dustGeo: buildCloud(dustCount, 90, 16, 2.2),
-      mistGeo: buildEncounterLayer(18, true),
-      dewGeo: buildEncounterLayer(32, false),
+      dustGeo: buildCloud(dustCount, 90, 16, 1.85),
+      mistGeo: buildEncounterLayer(14, true),
+      dewGeo: buildEncounterLayer(26, false),
+      trailWakeGeo: buildSwipeWakeCloud(72),
     };
   }, [particleCount, dustCount]);
 
@@ -317,7 +360,7 @@ const AtmosphericParticles: React.FC<{
       uTime: { value: 0 },
       uPixelRatio: { value: pixelRatio },
       uDriftSpeed: { value: 0.35 },
-      uOpacity: { value: 0.75 },
+      uOpacity: { value: 0.72 },
     }),
     [pixelRatio],
   );
@@ -326,8 +369,8 @@ const AtmosphericParticles: React.FC<{
     () => ({
       uTime: { value: 0 },
       uPixelRatio: { value: pixelRatio },
-      uDriftSpeed: { value: 0.85 },
-      uOpacity: { value: 0.36 },
+      uDriftSpeed: { value: 0.8 },
+      uOpacity: { value: 0.28 },
     }),
     [pixelRatio],
   );
@@ -336,7 +379,9 @@ const AtmosphericParticles: React.FC<{
     () => ({
       uTime: { value: 0 },
       uPixelRatio: { value: pixelRatio },
-      uOpacity: { value: 0.055 },
+      uOpacity: { value: 0.024 },
+      uTrail: { value: 0 },
+      uTrailDir: { value: 1 },
     }),
     [pixelRatio],
   );
@@ -345,7 +390,19 @@ const AtmosphericParticles: React.FC<{
     () => ({
       uTime: { value: 0 },
       uPixelRatio: { value: pixelRatio },
-      uOpacity: { value: 0.38 },
+      uOpacity: { value: 0.28 },
+      uTrail: { value: 0 },
+      uTrailDir: { value: 1 },
+    }),
+    [pixelRatio],
+  );
+
+  const trailUniforms = useMemo(
+    () => ({
+      uTime: { value: 0 },
+      uPixelRatio: { value: pixelRatio },
+      uTrail: { value: 0 },
+      uTrailDir: { value: 1 },
     }),
     [pixelRatio],
   );
@@ -356,15 +413,61 @@ const AtmosphericParticles: React.FC<{
       dustGeo.dispose();
       mistGeo.dispose();
       dewGeo.dispose();
+      trailWakeGeo.dispose();
     };
-  }, [starGeo, dustGeo, mistGeo, dewGeo]);
+  }, [starGeo, dustGeo, mistGeo, dewGeo, trailWakeGeo]);
 
-  useFrame(({ clock }) => {
+  useFrame(({ clock, camera }, delta) => {
+    const dt = Math.min(delta, 0.05);
     const t = reducedMotion ? 0 : clock.getElapsedTime();
+
+    let targetTrail = 0;
+    let targetDir = trailStateRef.current.dir;
+    if (!reducedMotion && slideTrailRef && slideTrailRef.current.impulse > 0.001) {
+      targetTrail = Math.min(1, slideTrailRef.current.impulse);
+      targetDir = slideTrailRef.current.dir;
+      slideTrailRef.current.impulse = THREE.MathUtils.damp(
+        slideTrailRef.current.impulse,
+        0,
+        2.9,
+        dt,
+      );
+    }
+
+    const rate = targetTrail > dampedTrailRef.current ? 11.0 : 2.6;
+    dampedTrailRef.current = reducedMotion
+      ? 0
+      : THREE.MathUtils.damp(dampedTrailRef.current, targetTrail, rate, dt);
+    dampedDirRef.current = THREE.MathUtils.damp(dampedDirRef.current, targetDir, 7.0, dt);
+
+    const trailVal = dampedTrailRef.current;
+    const dirVal = dampedDirRef.current;
+
+    if (trailGroupRef.current) {
+      trailGroupRef.current.position.set(
+        camera.position.x,
+        camera.position.y * 0.35,
+        camera.position.z,
+      );
+    }
+
     if (starMatRef.current) starMatRef.current.uniforms.uTime.value = t;
     if (dustMatRef.current) dustMatRef.current.uniforms.uTime.value = t;
-    if (mistMatRef.current) mistMatRef.current.uniforms.uTime.value = t;
-    if (dewMatRef.current) dewMatRef.current.uniforms.uTime.value = t;
+    if (mistMatRef.current) {
+      mistMatRef.current.uniforms.uTime.value = t;
+      mistMatRef.current.uniforms.uTrail.value = trailVal;
+      mistMatRef.current.uniforms.uTrailDir.value = dirVal;
+    }
+    if (dewMatRef.current) {
+      dewMatRef.current.uniforms.uTime.value = t;
+      dewMatRef.current.uniforms.uTrail.value = trailVal;
+      dewMatRef.current.uniforms.uTrailDir.value = dirVal;
+    }
+    if (trailMatRef.current) {
+      trailMatRef.current.uniforms.uTime.value = t;
+      trailMatRef.current.uniforms.uTrail.value = trailVal;
+      trailMatRef.current.uniforms.uTrailDir.value = dirVal;
+    }
   });
 
   return (
@@ -400,7 +503,7 @@ const AtmosphericParticles: React.FC<{
           uniforms={mistUniforms}
           transparent
           depthWrite={false}
-          blending={THREE.NormalBlending}
+          blending={THREE.AdditiveBlending}
         />
       </points>
       {/* Delicate suspended romantic dewdrop motes drifting in encounter backgrounds */}
@@ -415,6 +518,20 @@ const AtmosphericParticles: React.FC<{
           blending={THREE.AdditiveBlending}
         />
       </points>
+      {/* Soft luminous stardust wake during mobile chapter slides */}
+      <group ref={trailGroupRef}>
+        <points geometry={trailWakeGeo} frustumCulled={false}>
+          <shaderMaterial
+            ref={trailMatRef}
+            vertexShader={SWIPE_TRAIL_VERTEX}
+            fragmentShader={SWIPE_TRAIL_FRAGMENT}
+            uniforms={trailUniforms}
+            transparent
+            depthWrite={false}
+            blending={THREE.AdditiveBlending}
+          />
+        </points>
+      </group>
     </group>
   );
 };
@@ -510,6 +627,7 @@ interface InnerSceneProps {
   sceneCursorRef: React.MutableRefObject<number>;
   pointerRef: React.MutableRefObject<{ x: number; y: number }>;
   cinemaPreviewRef: React.MutableRefObject<boolean>;
+  slideTrailRef?: React.MutableRefObject<{ impulse: number; dir: number }>;
   capability: GraphicsCapability;
   reducedMotion: boolean;
 }
@@ -518,6 +636,7 @@ const InnerCinematicWorld: React.FC<InnerSceneProps> = ({
   sceneCursorRef,
   pointerRef,
   cinemaPreviewRef,
+  slideTrailRef,
   capability,
   reducedMotion,
 }) => {
@@ -527,6 +646,7 @@ const InnerCinematicWorld: React.FC<InnerSceneProps> = ({
   const keyLightRef = useRef<THREE.DirectionalLight>(null);
 
   const dampedCursorRef = useRef(0);
+  const trailStateRef = useRef({ intensity: 0, dir: 1 });
   const cinemaAngleRef = useRef(0);
 
   const skyUniforms = useMemo(
@@ -673,6 +793,8 @@ const InnerCinematicWorld: React.FC<InnerSceneProps> = ({
         dustCount={capability.dustCount}
         pixelRatio={capability.maxDpr}
         reducedMotion={reducedMotion}
+        slideTrailRef={slideTrailRef}
+        trailStateRef={trailStateRef}
       />
 
       <TwoPathsAndConstellation
@@ -729,6 +851,7 @@ const InnerCinematicWorld: React.FC<InnerSceneProps> = ({
 export interface CinematicStageProps {
   sceneCursorRef: React.MutableRefObject<number>;
   cinemaPreviewRef: React.MutableRefObject<boolean>;
+  slideTrailRef?: React.MutableRefObject<{ impulse: number; dir: number }>;
   capability: GraphicsCapability;
   reducedMotion: boolean;
 }
@@ -736,6 +859,7 @@ export interface CinematicStageProps {
 export const CinematicStage: React.FC<CinematicStageProps> = ({
   sceneCursorRef,
   cinemaPreviewRef,
+  slideTrailRef,
   capability,
   reducedMotion,
 }) => {
@@ -794,6 +918,7 @@ export const CinematicStage: React.FC<CinematicStageProps> = ({
           sceneCursorRef={sceneCursorRef}
           pointerRef={pointerRef}
           cinemaPreviewRef={cinemaPreviewRef}
+          slideTrailRef={slideTrailRef}
           capability={capability}
           reducedMotion={reducedMotion}
         />

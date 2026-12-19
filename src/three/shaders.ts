@@ -180,7 +180,7 @@ export const BOKEH_PARTICLES_FRAGMENT = /* glsl */ `
 `;
 
 /**
- * Subtle romantic mist / fog wisps drifting slowly behind the encounter scenes.
+ * Subtle atmospheric depth haze softly diffused behind encounter scenes.
  */
 export const ROMANTIC_MIST_VERTEX = /* glsl */ `
   attribute float aScale;
@@ -189,31 +189,30 @@ export const ROMANTIC_MIST_VERTEX = /* glsl */ `
 
   uniform float uTime;
   uniform float uPixelRatio;
+  uniform float uTrail;
+  uniform float uTrailDir;
 
   varying vec3 vColor;
   varying float vAlpha;
-  varying float vPhase;
 
   void main() {
     vColor = aColor;
-    vPhase = aPhase;
 
     vec3 pos = position;
-    pos.x += sin(uTime * 0.14 + aPhase) * 0.55 + cos(uTime * 0.08 + aPhase * 1.7) * 0.25;
-    pos.y += cos(uTime * 0.11 + aPhase * 1.3) * 0.22 + sin(uTime * 0.07 + aPhase) * 0.1;
-    pos.z += sin(uTime * 0.09 + aPhase * 0.9) * 0.3;
+    pos.x += sin(uTime * 0.12 + aPhase) * 0.45;
+    pos.x += uTrail * uTrailDir * (0.28 + 0.35 * sin(aPhase * 1.7));
+    pos.y += cos(uTime * 0.09 + aPhase * 1.3) * 0.18;
 
     vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
     gl_Position = projectionMatrix * mvPosition;
 
-    float dist = max(1.5, -mvPosition.z);
-    gl_PointSize = clamp((aScale * 260.0 * uPixelRatio) / dist, 10.0, 210.0);
+    float dist = max(2.0, -mvPosition.z);
+    gl_PointSize = clamp((aScale * 130.0 * uPixelRatio) / dist, 8.0, 115.0);
 
-    // Gentle breathing opacity + smooth near/far fade so mist never blocks camera or foreground copy
-    float breathe = 0.72 + 0.28 * sin(uTime * 0.24 + aPhase * 2.1);
-    float nearFade = smoothstep(3.2, 8.0, dist);
-    float farFade = smoothstep(34.0, 11.0, dist);
-    vAlpha = breathe * nearFade * farFade;
+    float breathe = 0.78 + 0.22 * sin(uTime * 0.22 + aPhase * 1.9);
+    float nearFade = smoothstep(4.2, 9.5, dist);
+    float farFade = smoothstep(34.0, 12.0, dist);
+    vAlpha = breathe * nearFade * farFade * (1.0 + uTrail * 0.25);
   }
 `;
 
@@ -221,25 +220,22 @@ export const ROMANTIC_MIST_FRAGMENT = /* glsl */ `
   uniform float uOpacity;
   varying vec3 vColor;
   varying float vAlpha;
-  varying float vPhase;
 
   void main() {
     vec2 uv = gl_PointCoord - vec2(0.5);
     float d = length(uv);
     if (d > 0.5) discard;
 
-    // Soft layered vapor wisp shape (avoids hard circular sprites)
-    float wisp = 0.84 + 0.16 * sin(uv.x * 7.5 + vPhase) * cos(uv.y * 6.5 - vPhase * 0.7);
-    float gauss = exp(-d * d * 8.5) * smoothstep(0.5, 0.18, d);
-    float alpha = gauss * wisp * vAlpha * uOpacity;
+    float gauss = exp(-d * d * 12.0) * smoothstep(0.5, 0.06, d);
+    float alpha = gauss * vAlpha * uOpacity;
 
-    if (alpha < 0.002) discard;
+    if (alpha < 0.0015) discard;
     gl_FragColor = vec4(vColor, alpha);
   }
 `;
 
 /**
- * Floating romantic dewdrop motes with delicate optical pearl rim & soft glow.
+ * Fine suspended romantic dewdrop bokeh motes drifting smoothly in encounter backgrounds.
  */
 export const ROMANTIC_DEW_VERTEX = /* glsl */ `
   attribute float aScale;
@@ -248,36 +244,97 @@ export const ROMANTIC_DEW_VERTEX = /* glsl */ `
 
   uniform float uTime;
   uniform float uPixelRatio;
+  uniform float uTrail;
+  uniform float uTrailDir;
+
+  varying vec3 vColor;
+  varying float vAlpha;
+  varying float vTrail;
+
+  void main() {
+    vColor = aColor;
+    vTrail = clamp(uTrail, 0.0, 1.0);
+
+    vec3 pos = position;
+    pos.y += sin(uTime * 0.28 + aPhase) * 0.26 + cos(uTime * 0.16 + aPhase * 1.7) * 0.1;
+    pos.x += cos(uTime * 0.2 + aPhase * 1.4) * 0.22;
+    pos.x += vTrail * uTrailDir * (0.45 + 0.65 * fract(aPhase * 1.37));
+    pos.z += sin(uTime * 0.15 + aPhase * 1.1) * 0.16;
+
+    vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+    gl_Position = projectionMatrix * mvPosition;
+
+    float dist = max(1.5, -mvPosition.z);
+    gl_PointSize = clamp((aScale * (18.0 + vTrail * 6.0) * uPixelRatio) / dist, 1.5, 16.0);
+
+    float shimmer = 0.58 + 0.42 * sin(uTime * 0.9 + aPhase * 3.1);
+    float nearFade = smoothstep(2.8, 6.2, dist);
+    float farFade = smoothstep(32.0, 9.0, dist);
+    vAlpha = shimmer * nearFade * farFade * (1.0 + vTrail * 0.48);
+  }
+`;
+
+export const ROMANTIC_DEW_FRAGMENT = /* glsl */ `
+  uniform float uOpacity;
+  varying vec3 vColor;
+  varying float vAlpha;
+  varying float vTrail;
+
+  void main() {
+    vec2 center = gl_PointCoord - vec2(0.5);
+    float d = length(center);
+    if (d > 0.5) discard;
+
+    float halo = exp(-d * d * 16.0) * 0.62;
+    float core = smoothstep(0.19, 0.0, d) * 0.68;
+    float edgeMask = smoothstep(0.5, 0.22, d);
+    float alpha = (halo + core) * edgeMask * vAlpha * uOpacity;
+
+    if (alpha < 0.002) discard;
+    vec3 glowTint = mix(vColor, vec3(1.0, 0.95, 0.88), vTrail * 0.32);
+    gl_FragColor = vec4(glowTint, alpha);
+  }
+`;
+
+/**
+ * Delicate stardust wake activated gently when swiping between chapters on mobile.
+ */
+export const SWIPE_TRAIL_VERTEX = /* glsl */ `
+  attribute float aScale;
+  attribute float aPhase;
+  attribute vec3 aColor;
+
+  uniform float uTime;
+  uniform float uPixelRatio;
+  uniform float uTrail;
+  uniform float uTrailDir;
 
   varying vec3 vColor;
   varying float vAlpha;
 
   void main() {
     vColor = aColor;
+    float trail = clamp(uTrail, 0.0, 1.0);
 
     vec3 pos = position;
-    // Slow upward floating dew drift wrapped cyclically within a gentle vertical pocket
-    float driftY = mod(uTime * 0.09 + aPhase * 0.65, 2.2) - 1.1;
-    pos.y += driftY + sin(uTime * 0.32 + aPhase) * 0.12;
-    pos.x += sin(uTime * 0.22 + aPhase * 1.4) * 0.24;
-    pos.z += cos(uTime * 0.18 + aPhase * 1.1) * 0.18;
+    float lag = fract(aPhase * 0.73);
+    pos.x += (1.0 - trail) * (-uTrailDir) * (0.9 + lag * 1.35);
+    pos.x += trail * uTrailDir * (0.35 + lag * 0.85);
+    pos.y += sin(pos.x * 0.6 + uTime * 1.1 + aPhase) * 0.22;
 
     vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
     gl_Position = projectionMatrix * mvPosition;
 
-    float dist = max(1.2, -mvPosition.z);
-    gl_PointSize = clamp((aScale * 44.0 * uPixelRatio) / dist, 2.0, 26.0);
+    float dist = max(1.8, -mvPosition.z);
+    gl_PointSize = clamp((aScale * (14.0 + trail * 10.0) * uPixelRatio) / dist, 1.5, 13.0);
 
-    float verticalWindow = smoothstep(-1.1, -0.45, driftY) * smoothstep(1.1, 0.45, driftY);
-    float shimmer = 0.6 + 0.4 * sin(uTime * 0.85 + aPhase * 3.1);
-    float nearFade = smoothstep(2.6, 5.8, dist);
-    float farFade = smoothstep(32.0, 8.5, dist);
-    vAlpha = verticalWindow * shimmer * nearFade * farFade;
+    float twinkle = 0.65 + 0.35 * sin(uTime * 2.4 + aPhase * 3.7);
+    float depthFade = smoothstep(24.0, 5.0, dist);
+    vAlpha = twinkle * depthFade * smoothstep(0.03, 0.28, trail) * trail;
   }
 `;
 
-export const ROMANTIC_DEW_FRAGMENT = /* glsl */ `
-  uniform float uOpacity;
+export const SWIPE_TRAIL_FRAGMENT = /* glsl */ `
   varying vec3 vColor;
   varying float vAlpha;
 
@@ -286,11 +343,10 @@ export const ROMANTIC_DEW_FRAGMENT = /* glsl */ `
     float d = length(center);
     if (d > 0.5) discard;
 
-    // Dewdrop optical silhouette: soft mist halo + translucent refractive ring + luminous micro-core
-    float halo = exp(-d * d * 11.0) * 0.52;
-    float dewRim = exp(-pow((d - 0.25) * 14.0, 2.0)) * 0.34;
-    float core = smoothstep(0.14, 0.0, d) * 0.58;
-    float alpha = (halo + dewRim + core) * vAlpha * uOpacity;
+    float halo = exp(-d * d * 18.0) * 0.65;
+    float core = smoothstep(0.18, 0.0, d) * 0.85;
+    float edgeMask = smoothstep(0.5, 0.2, d);
+    float alpha = (halo + core) * edgeMask * vAlpha * 0.58;
 
     if (alpha < 0.002) discard;
     gl_FragColor = vec4(vColor, alpha);
